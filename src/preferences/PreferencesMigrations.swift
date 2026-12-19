@@ -4,6 +4,7 @@ class PreferencesMigrations {
     /// Injectable so tests can run migrations against an isolated `UserDefaults` suite.
     /// Production keeps `.standard`; behavior is unchanged.
     static var defaults = UserDefaults.standard
+    private(set) static var didUpdate = false
 
     static func removeCorruptedPreferences() {
         // from v5.1.0+, there are crash reports of users somehow having their hold shortcuts set to ""
@@ -17,6 +18,7 @@ class PreferencesMigrations {
     static func migratePreferences() {
         let preferencesKey = "preferencesVersion"
         let existingVersion = Self.defaults.string(forKey: preferencesKey)
+        didUpdate = isVersionUpgrade(from: existingVersion, to: App.version)
         ProTransitionState.markFreshInstallIfUnknown(existingVersion == nil)
         if let versionInPlist = existingVersion {
             if versionInPlist != "#VERSION#" && versionInPlist.compare(App.version, options: .numeric) != .orderedDescending {
@@ -24,6 +26,11 @@ class PreferencesMigrations {
             }
         }
         Self.defaults.set(App.version, forKey: preferencesKey)
+    }
+
+    static func isVersionUpgrade(from previous: String?, to current: String) -> Bool {
+        guard let previous, !previous.isEmpty, previous != "#VERSION#", current != "#VERSION#" else { return false }
+        return previous.compare(current, options: .numeric) == .orderedAscending
     }
 
     static func updateToNewPreferences(_ versionInPlist: String) {
@@ -56,6 +63,8 @@ class PreferencesMigrations {
             ("6.18.1", migrateShowWindowsCheckboxToDropdown),
             // "Max size on screen" was split into max width and max height
             ("6.18.1", migrateMaxSizeOnScreenToWidthAndHeight),
+            // shortcuts were stored as key equivalents ("⌘", "⇥"); last, because migrations above read them as strings
+            ("10.4.0", migrateShortcutsFromKeyEquivalents),
         ] {
             if shouldRun(versionInPlist, version) {
                 migration()
@@ -90,6 +99,16 @@ class PreferencesMigrations {
             } else if let convertedGlobal {
                 Self.defaults.set(convertedGlobal, forKey: key)
             }
+        }
+    }
+
+    /// `CachedUserDefaults.shortcut` deletes a value it can't decode, so an unconverted string resets that
+    /// shortcut to its default on first read. An empty string meant "no shortcut", and stays so.
+    static func migrateShortcutsFromKeyEquivalents() {
+        let perShortcutKeys = (0..<Preferences.maxShortcutCount).flatMap { [Preferences.indexToName("holdShortcut", $0), Preferences.indexToName("nextWindowShortcut", $0)] }
+        for key in Preferences.staticShortcutKeys + perShortcutKeys {
+            guard let keyEquivalent = Self.defaults.object(forKey: key) as? String else { continue }
+            Self.defaults.set(Preferences.shortcutStorage(Preferences.shortcutFromKeyEquivalent(keyEquivalent), keyEquivalent), forKey: key)
         }
     }
 
