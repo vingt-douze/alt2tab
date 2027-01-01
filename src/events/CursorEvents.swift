@@ -2,208 +2,188 @@ import Cocoa
 import Carbon.HIToolbox.Events
 
 class CursorEvents {
-    private static var eventTap: CFMachPort!
-    private static var shouldBeEnabled: Bool!
-    private static var mouseDownTarget: AnyObject?
-    private static var mouseDownInsideSearchField = false
-    private static var searchHintClick = SearchDiscoveryPolicy.Click()
-    /// true once the tap has observed a leftMouseDown since the switcher showed (reset per gesture and on
-    /// each show). A drag from another app started before the switcher showed, so its down was never seen —
-    /// that is how `handleLeftMouseUp` recognizes a drop's up and yields it (see `DragAndDropResolver`).
-    private static var sawLeftMouseDown = false
-    static var deadZoneInitialPosition: CGPoint?
-    static var isAllowedToMouseHover = true
+    static func stopForRecovery() {
+        shouldBeEnabled = false
+        movement.reset(enabledSince: nil)
+        if let moveTap { CFMachPortInvalidate(moveTap) }
+        if let eventTap { CFMachPortInvalidate(eventTap) }
+        moveTap = nil
+        eventTap = nil
+        leftPress = .passThrough
+        middlePress = .passThrough
+        inputSession = nil
+    }
+
+    private static var eventTap: CFMachPort?
+    private static var moveTap: CFMachPort?
+    static let movement = HoverMovement()
+    private static var shouldBeEnabled: Bool?
+    // A drag started outside AltTab has no local press. AppKit needs its release even if it ends on panel padding.
+    private static var leftPress = PointerPress.passThrough
+    private static var middlePress = PointerPress.passThrough
+    private static var inputSession: UUID?
 
     static func toggle(_ enabled: Bool) {
-        guard enabled != shouldBeEnabled else { return }
+        let session = enabled ? SwitcherSession.activeId : nil
+        guard enabled != shouldBeEnabled || session != inputSession else { return }
+        leftPress = .passThrough
+        middlePress = .passThrough
+        inputSession = session
+        let changingTap = enabled != shouldBeEnabled
         shouldBeEnabled = enabled
-        if !enabled {
-            deadZoneInitialPosition = nil
-        } else {
-            sawLeftMouseDown = false // fresh session: a drag in flight when we show has no down we saw
-            searchHintClick = SearchDiscoveryPolicy.Click()
-        }
+        resetDeadzone()
+        guard changingTap else { return }
+        if let moveTap { CGEvent.tapEnable(tap: moveTap, enable: enabled) }
         if let eventTap {
             CGEvent.tapEnable(tap: eventTap, enable: enabled)
         }
     }
 
     static func reEnableTapIfNeeded() {
-        if CGEvent.reEnableTapIfNeeded(eventTap, wanted: shouldBeEnabled) {
-            Logger.warning { "" }
+        _ = CGEvent.reEnableTapIfNeeded(moveTap, wanted: shouldBeEnabled == true)
+        if CGEvent.reEnableTapIfNeeded(eventTap, wanted: shouldBeEnabled == true) {
+            Logger.warning { "Mouse tap restored" }
         }
     }
 
     static func observe() {
-        let eventMask = [CGEventType.leftMouseDown, CGEventType.leftMouseUp, CGEventType.rightMouseDown, CGEventType.rightMouseUp, CGEventType.otherMouseDown, CGEventType.otherMouseUp, CGEventType.mouseMoved].reduce(CGEventMask(0), { $0 | (1 << $1.rawValue) })
-        eventTap = CGEvent.createTapOrRestart(
-            tap: .cgSessionEventTap,
-            options: .defaultTap,
-            eventsOfInterest: eventMask,
-            callback: handleEvent,
-            // we run on main-thread directly since all we do is check NSEvent and UI coordinates, which we must do on main-thread
-            runLoop: CFRunLoopGetMain())
-        if eventTap != nil {
-            toggle(false)
-        }
+        let eventMask = [CGEventType.leftMouseDown, CGEventType.leftMouseUp, CGEventType.rightMouseDown, CGEventType.rightMouseUp, CGEventType.otherMouseDown, CGEventType.otherMouseUp].reduce(CGEventMask(0), { $0 | (1 << $1.rawValue) })
+        eventTap = CGEvent.createRequiredTap(.mouse, eventsOfInterest: eventMask, callback: handleEvent)
+        guard eventTap != nil else { return }
+        // Clicks can be swallowed. A passive movement tap lets WindowServer publish the pointer even while AppKit is drawing.
+        moveTap = CGEvent.createRequiredTap(.movement, eventsOfInterest: NSEvent.EventTypeMask.mouseMoved.rawValue,
+                                                   callback: handleMove)
+        toggle(false)
     }
 
+    // WindowServer may still report the previous pointer position at delivery. Use the event coordinates for hit tests.
     private static let handleEvent: CGEventTapCallBack = { _, type, cgEvent, _ in
+        precondition(Thread.isMainThread)
         switch type {
             case .leftMouseDown: return handleLeftMouseDown(cgEvent)
             case .leftMouseUp: return handleLeftMouseUp(cgEvent)
-            case .rightMouseDown: return handleRightMouseDown(cgEvent)
-            case .rightMouseUp: return handleRightMouseUp(cgEvent)
+            case .rightMouseDown, .rightMouseUp: return handleRightClick(cgEvent)
             case .otherMouseDown: return handleOtherMouseDown(cgEvent)
             case .otherMouseUp: return handleOtherMouseUp(cgEvent)
-            case .mouseMoved: return handleMouseMoved(cgEvent)
             case .tapDisabledByUserInput, .tapDisabledByTimeout:
-                if shouldBeEnabled { CGEvent.tapEnable(tap: eventTap!, enable: true) }
+                if shouldBeEnabled == true, let eventTap { CGEvent.tapEnable(tap: eventTap, enable: true) }
                 return Unmanaged.passUnretained(cgEvent)
             default: return Unmanaged.passUnretained(cgEvent)
         }
     }
 
     private static func handleLeftMouseDown(_ cgEvent: CGEvent) -> Unmanaged<CGEvent>? {
-        sawLeftMouseDown = true // this gesture's down is ours; its up is a click, not a foreign drop
-        if searchHintClick.begin(inside: SearchDiscoveryHint.shared.containsMouseLocation) {
-            mouseDownTarget = nil
-            mouseDownInsideSearchField = false
-            return Unmanaged.passUnretained(cgEvent)
+        leftPress = .passThrough
+        let screenPoint = cgEvent.unflippedLocation
+        let point = TilesPanel.shared.convertPoint(fromScreen: screenPoint)
+        guard let session = SwitcherSession.activeId, !forwardClick(screenPoint, point) else { return Unmanaged.passUnretained(cgEvent) }
+        leftPress = .background(session)
+        guard isPointerInsideUi(point) else { return nil }
+        let overlay = TilesView.thumbnailOverView
+        if movement.takePending() != nil { overlay.updateHover(at: screenPoint) }
+        let location = overlay.convert(point, from: nil)
+        if let button = overlay.findButton(location), let window = overlay.controlledWindow {
+            leftPress = .target(session, PressTarget(button, window))
+        } else if let tile = overlay.findTarget(location), let window = tile.window_ {
+            leftPress = .target(session, PressTarget(tile, window))
         }
-        if TilesView.hasMarkedText() || ContextMenuEvents.isMenuOpen { return Unmanaged.passUnretained(cgEvent) }
-        if isPointerInsideSearchField() {
-            mouseDownInsideSearchField = true
-            return Unmanaged.passUnretained(cgEvent)
-        }
-        mouseDownInsideSearchField = false
-        guard isPointerInsideUi() else { return nil }
-        mouseDownTarget = (findButtonUnderPointer() ?? findTileViewUnderPointer()) as AnyObject?
         return nil
+    }
+
+    private static func forwardClick(_ screenPoint: CGPoint, _ point: CGPoint) -> Bool {
+        SearchDiscoveryHint.shared.contains(screenPoint) || TilesView.hasMarkedText() || ContextMenuEvents.isMenuOpen || isPointerInsideSearchField(point)
     }
 
     private static func handleLeftMouseUp(_ cgEvent: CGEvent) -> Unmanaged<CGEvent>? {
-        let sawDown = sawLeftMouseDown
-        sawLeftMouseDown = false
-        if searchHintClick.end(inside: SearchDiscoveryHint.shared.containsMouseLocation) {
-            mouseDownTarget = nil
-            return Unmanaged.passUnretained(cgEvent)
-        }
-        // a drag from another app ends with a leftMouseUp whose matching down we never saw (it happened
-        // before the switcher showed). Don't swallow it, or the drop never concludes and the file stays
-        // stuck on the cursor — whether released on a tile, the padding around the tiles, or outside the
-        // panel. Let AppKit / the source app conclude the drop (see DragAndDropResolver).
-        if DragAndDropResolver.passesThroughMouseUp(mouseDownWasSeen: sawDown) {
-            return Unmanaged.passUnretained(cgEvent)
-        }
-        if TilesView.hasMarkedText() || ContextMenuEvents.isMenuOpen { return Unmanaged.passUnretained(cgEvent) }
-        if mouseDownInsideSearchField || isPointerInsideSearchField() {
-            mouseDownInsideSearchField = false
-            return Unmanaged.passUnretained(cgEvent)
-        }
-        guard isPointerInsideUi() else {
-            if mouseDownTarget == nil { App.hideUi() }
-            mouseDownTarget = nil
-            return nil
-        }
-        let downTarget = mouseDownTarget
-        mouseDownTarget = nil
-        if let button = findButtonUnderPointer(), button === downTarget {
-            button.onClick()
-            return nil
-        }
-        if let target = findTileViewUnderPointer(), target === downTarget {
-            target.mouseUpCallback()
-            return nil
+        let screenPoint = cgEvent.unflippedLocation
+        let point = TilesPanel.shared.convertPoint(fromScreen: screenPoint)
+        let overlay = TilesView.thumbnailOverView
+        let outside = !isPointerInsideUi(point)
+        let location = overlay.convert(point, from: nil)
+        let button = outside ? nil : overlay.findButton(location)
+        let tile = outside || button != nil ? nil : overlay.findTarget(location)
+        let forward = forwardClick(screenPoint, point)
+        let target: NSView? = button ?? tile
+        switch leftPress.release(in: SwitcherSession.activeId, forwarding: forward, outside: outside,
+                                 view: target, owner: button != nil ? overlay.controlledWindow : tile?.window_) {
+        case .forward: return Unmanaged.passUnretained(cgEvent)
+        case .ignore: break
+        case .dismiss: App.hideUi()
+        case .activate:
+            if let button { overlay.perform(button) } else { tile?.focusBoundWindow() }
         }
         return nil
     }
 
-    private static func handleRightMouseDown(_ cgEvent: CGEvent) -> Unmanaged<CGEvent>? {
-        if ContextMenuEvents.isMenuOpen || isPointerInsideUi() { return Unmanaged.passUnretained(cgEvent) }
+    private static func handleRightClick(_ cgEvent: CGEvent) -> Unmanaged<CGEvent>? {
+        if ContextMenuEvents.isMenuOpen || isPointerInsideUi(TilesPanel.shared.convertPoint(fromScreen: cgEvent.unflippedLocation)) {
+            return Unmanaged.passUnretained(cgEvent)
+        }
         return nil
     }
 
-    private static func handleRightMouseUp(_ cgEvent: CGEvent) -> Unmanaged<CGEvent>? {
-        if ContextMenuEvents.isMenuOpen || isPointerInsideUi() { return Unmanaged.passUnretained(cgEvent) }
-        return nil
-    }
-
-    /// must stay symmetric with `handleOtherMouseUp`: we always swallow the up (it's our close-window click),
-    /// so letting the down through would leave WindowServer thinking the button is still held
+    // Swallowing only the middle-button release leaves WindowServer believing the button is still pressed.
     private static func handleOtherMouseDown(_ cgEvent: CGEvent) -> Unmanaged<CGEvent>? {
         if ContextMenuEvents.isMenuOpen { return Unmanaged.passUnretained(cgEvent) }
+        guard cgEvent.getIntegerValueField(.mouseEventButtonNumber) == 2, let id = SwitcherSession.activeId else { return nil }
+        middlePress = .background(id)
+        if let tile = tileUnderMiddleButton(cgEvent), let window = tile.window_ {
+            middlePress = .target(id, PressTarget(tile, window))
+        }
         return nil
     }
 
     private static func handleOtherMouseUp(_ cgEvent: CGEvent) -> Unmanaged<CGEvent>? {
-        if ContextMenuEvents.isMenuOpen { return Unmanaged.passUnretained(cgEvent) }
-        if isPointerInsideUi(), !SearchDiscoveryHint.shared.containsMouseLocation,
-           cgEvent.getIntegerValueField(.mouseEventButtonNumber) == 2,
-           let target = findTileViewUnderPointer(),
-           let window = target.window_ {
+        if ContextMenuEvents.isMenuOpen {
+            middlePress = .passThrough
+            return Unmanaged.passUnretained(cgEvent)
+        }
+        guard cgEvent.getIntegerValueField(.mouseEventButtonNumber) == 2 else { return nil }
+        let tile = tileUnderMiddleButton(cgEvent)
+        let release = middlePress.release(in: SwitcherSession.activeId, forwarding: false, outside: false, view: tile, owner: tile?.window_)
+        if release == .activate, let window = tile?.window_ {
             window.isWindowlessApp ? window.application.quit() : window.close()
         }
         return nil
     }
 
-    private static func handleMouseMoved(_ cgEvent: CGEvent) -> Unmanaged<CGEvent>? {
-        if isAllowedToReactToPointerMovement(cgEvent.location) {
-            TilesView.thumbnailOverView.updateHover()
+    private static func tileUnderMiddleButton(_ event: CGEvent) -> TileView? {
+        let screenPoint = event.unflippedLocation
+        let point = TilesPanel.shared.convertPoint(fromScreen: screenPoint)
+        guard isPointerInsideUi(point), !SearchDiscoveryHint.shared.contains(screenPoint) else { return nil }
+        let overlay = TilesView.thumbnailOverView
+        return overlay.findTarget(overlay.convert(point, from: nil))
+    }
+
+    private static let handleMove: CGEventTapCallBack = { _, type, event, _ in
+        if type == .mouseMoved {
+            if movement.record(event.unflippedLocation, at: event.timestamp) {
+                DispatchQueue.main.async { applyPendingHover() }
+            }
+        } else {
+            DispatchQueue.main.async { reEnableTapIfNeeded() }
         }
-        return Unmanaged.passUnretained(cgEvent)
+        return Unmanaged.passUnretained(event)
+    }
+
+    static func applyPendingHover() {
+        precondition(Thread.isMainThread)
+        guard let point = movement.takePending(), SwitcherSession.isActive else { return }
+        TilesView.thumbnailOverView.updateHover(at: point)
     }
 
     static func resetDeadzone() {
-        deadZoneInitialPosition = nil
-        isAllowedToMouseHover = false
+        movement.reset(enabledSince: shouldBeEnabled == true ? DispatchTime.now().uptimeNanoseconds : nil)
     }
 
-    static func isAllowedToReactToPointerMovement(_ location: CGPoint) -> Bool {
-        updateDeadzoneSituation(location)
-        return isAllowedToMouseHover
+    private static func isPointerInsideUi(_ point: CGPoint) -> Bool {
+        TilesPanel.shared.contentLayoutRect.contains(point)
     }
 
-    private static func pointerLocationInWindow() -> NSPoint {
-        TilesPanel.shared.mouseLocationOutsideOfEventStream
-    }
-
-    private static func isPointerInsideUi() -> Bool {
-        TilesPanel.shared.contentLayoutRect.contains(pointerLocationInWindow())
-    }
-
-    private static func isPointerInsideSearchField() -> Bool {
+    private static func isPointerInsideSearchField(_ point: CGPoint) -> Bool {
         let searchField = TilesView.searchField
         if searchField.isHidden { return false }
-        let point = searchField.convert(pointerLocationInWindow(), from: nil)
-        return searchField.bounds.contains(point)
+        return searchField.bounds.contains(searchField.convert(point, from: nil))
     }
 
-    private static func pointerInOverlay() -> (TileOverView, NSPoint) {
-        let overlay = TilesView.thumbnailOverView
-        return (overlay, overlay.convert(pointerLocationInWindow(), from: nil))
-    }
-
-    private static func findButtonUnderPointer() -> TrafficLightButton? {
-        let (overlay, point) = pointerInOverlay()
-        return overlay.findButton(point)
-    }
-
-    private static func findTileViewUnderPointer() -> TileView? {
-        let (overlay, point) = pointerInOverlay()
-        return overlay.findTarget(point)
-    }
-
-    /// when using the trackpad, the user may swipe with a slight mistake. This will create a small cursor movement
-    /// we ignore those, as they are not intended. Intended movements will be larger and not ignored
-    private static func updateDeadzoneSituation(_ location: CGPoint) {
-        guard let deadZoneInitialPosition else {
-            deadZoneInitialPosition = location
-            isAllowedToMouseHover = false
-            return
-        }
-        let deltaX = location.x - deadZoneInitialPosition.x
-        let deltaY = location.y - deadZoneInitialPosition.y
-        if hypot(deltaX, deltaY) > 25 { isAllowedToMouseHover = true }
-    }
 }

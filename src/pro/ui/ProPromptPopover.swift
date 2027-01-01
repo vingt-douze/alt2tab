@@ -1,9 +1,5 @@
 import Cocoa
 
-/// Shared plumbing for the Pro-transition menubar-anchored popovers ([A] Day 1 Welcome,
-/// [E] Day 15 Hard Gate, [H] Day 4 Tour). Centralises construction (optional fixed content size),
-/// presentation below the menubar icon, and the
-/// content layout both share: a fixed-width column of rows inset by `padding`, ending in a button row.
 enum ProPromptPopover {
     static let padding = CGFloat(16)
     private static let popovers = NSHashTable<AnchoredPopover>.weakObjects()
@@ -17,12 +13,16 @@ enum ProPromptPopover {
         popovers.allObjects.forEach { $0.close() }
     }
 
+    static func dismissOnEscape() {
+        for popover in popovers.allObjects where popover.dismissesOnEscapeAndOutsideClick && popover.isShown {
+            popover.dismissByUser()
+        }
+    }
+
     static func cancelPendingPresentations() {
         popovers.allObjects.filter { $0.isWaitingForAnchor }.forEach { $0.cancelPresentation() }
     }
 
-    /// How a row sits in the column: hugging its own width at the leading edge, stretched to the
-    /// full column (what a wrapping label needs), or hugging its own width at the trailing edge.
     enum RowWidth {
         case hugLeading
         case full
@@ -31,13 +31,10 @@ enum ProPromptPopover {
 
     struct Row {
         let view: NSView
-        /// Vertical gap above this row. The first row's gap is on top of `padding`, so pass 0 there.
         let gapAbove: CGFloat
         let width: RowWidth
     }
 
-    /// Defaults to transient dismissal; the independent blocked-feature gate overrides it. A fixed content
-    /// size is optional — omit for views that are auto-sized via constraints.
     static func make(contentSize: NSSize? = nil, popover: AnchoredPopover = AnchoredPopover()) -> AnchoredPopover {
         popovers.add(popover)
         popover.behavior = .transient
@@ -45,7 +42,6 @@ enum ProPromptPopover {
         return popover
     }
 
-    /// Recheck eligibility after anchor layout, excluding this request from the occupied prompt slot.
     static func present(_ popover: AnchoredPopover, content: NSView, userInitiated: Bool = false,
                         canPresent: ((AnchoredPopover?) -> Bool)? = nil, onShown: (() -> Void)? = nil) {
         popover.present(content, from: Menubar.statusItem, canPresent: { [weak popover] in
@@ -102,8 +98,6 @@ enum ProPromptPopover {
         return body
     }
 
-    /// The [Maybe later] [Get Pro] pair for blocked features. Both dismiss the popover;
-    /// `Get Pro` also opens checkout.
     static func makeButtonRow(closing popover: AnchoredPopover, origin: CheckoutOrigin,
                               openCheckout: @escaping (CheckoutOrigin) -> Void = ProTransitionManager.openCheckout) -> NSStackView {
         let later = NotAdvisedButton(NSLocalizedString("Maybe later", comment: ""))

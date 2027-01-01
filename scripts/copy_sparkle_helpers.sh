@@ -12,8 +12,8 @@
 #      makes the API return nil and Sparkle 2 fails the self-update with "Cannot retrieve path
 #      for auxiliary tool: Autoupdate" → "An error occurred while launching the installer".
 #   2. Mirror the SPM-generated Sparkle_Sparkle.bundle content (lprojs + nibs + css) into
-#      Versions/A/Resources/, plus into PackageFrameworks/Sparkle.framework for Debug-build
-#      bundleForClass: resolution.
+#      Versions/A/Resources/. Leave Xcode's PackageFrameworks product untouched: modifying
+#      it makes Xcode regenerate it and replace the entire embedded framework on every build.
 #   3. Rewrite Sparkle.framework's CFBundleIdentifier from SPM's auto-generated 'sparkle.Sparkle'
 #      to the upstream-canonical 'org.sparkle-project.Sparkle' so Sparkle's localization +
 #      helper lookups (which hardcode that identifier) work.
@@ -25,11 +25,6 @@ SPARKLE_FW="$BUILT_PRODUCTS_DIR/$FRAMEWORKS_FOLDER_PATH/Sparkle.framework"
 SPARKLE_VERSIONED="$SPARKLE_FW/Versions/A"
 APP_RES="$BUILT_PRODUCTS_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH"
 SPM_BUNDLE="$BUILT_PRODUCTS_DIR/Sparkle_Sparkle.bundle"
-# Debug builds load Sparkle.framework via Xcode's absolute PackageFrameworks rpath
-# (baked into the linker invocation, not driven by xcconfig). bundleForClass: therefore
-# returns the PackageFrameworks copy, not the embedded one — so resources must live there too.
-SPARKLE_PKG="$BUILT_PRODUCTS_DIR/PackageFrameworks/Sparkle.framework/Versions/A"
-
 # IntelliJ/AppCode sometimes runs this phase before Embed Frameworks has finished
 # materialising Versions/A/. Wait up to 10s for the physical framework dir to exist
 # before proceeding. (Xcode serialises phases so this loop is a single-iteration no-op there.)
@@ -46,38 +41,41 @@ fi
 # resolves here at runtime; touching the symlink first would race the Embed phase.
 mkdir -p "$SPARKLE_VERSIONED/Resources"
 
-# Prebuilt helpers — go at Versions/A/ next to the Sparkle binary (NOT inside Resources/), to
-# match upstream Sparkle 2's framework layout. Replace any existing copies from prior builds —
-# including legacy copies that earlier builds wrote to Resources/.
-rm -rf "$SPARKLE_VERSIONED/Resources/Updater.app" "$SPARKLE_VERSIONED/Resources/Autoupdate" \
-       "$SPARKLE_VERSIONED/Updater.app"           "$SPARKLE_VERSIONED/Autoupdate"
-cp -R "$SRCROOT/vendor/Sparkle/Helpers/Updater.app" "$SPARKLE_VERSIONED/"
-cp    "$SRCROOT/vendor/Sparkle/Helpers/Autoupdate"  "$SPARKLE_VERSIONED/"
+# Keep the signed helpers in place across incremental builds. Recreating Updater.app
+# gives Launch Services a new app to register. Compare the entire bundle (including
+# modes, symlinks and stale files), ignoring timestamps. A dry run avoids even the
+# metadata writes made by macOS rsync on identical files.
+for helper in Autoupdate Updater.app; do
+    src="$SRCROOT/vendor/Sparkle/Helpers/$helper"
+    rm -rf "$SPARKLE_VERSIONED/Resources/$helper" # Legacy location.
+    # openrsync still reports timestamp-only differences (.f..T....) without -t.
+    changes="$(rsync -rlpc --dry-run --delete --force --out-format=%i "$src" "$SPARKLE_VERSIONED/" |
+        sed '/^\.f\.\.T\.\{4,\}$/d')"
+    if [ -n "$changes" ]; then
+        rm -rf "$SPARKLE_VERSIONED/$helper"
+        cp -R "$src" "$SPARKLE_VERSIONED/"
+    fi
 
-# Top-level framework symlinks. -[NSBundle URLForAuxiliaryExecutable:] walks only the framework
-# root, so without these symlinks (or the files themselves at the root) Sparkle 2's installer
-# cannot find Autoupdate/Updater.app and fails the self-update at submit-installer time.
-# We use Versions/Current/<name> targets to mirror upstream's release-tarball layout exactly.
-(
-    cd "$SPARKLE_FW"
-    ln -sfn Versions/Current/Autoupdate  Autoupdate
-    ln -sfn Versions/Current/Updater.app Updater.app
-)
+    # Sparkle looks up auxiliary executables at the framework root.
+    link="$SPARKLE_FW/$helper"
+    if [ ! -L "$link" ] || [ "$(readlink "$link")" != "Versions/Current/$helper" ]; then
+        ln -sfn "Versions/Current/$helper" "$link"
+    fi
+done
 
 # Removed or renamed locales can survive incremental SPM builds. An old zh_CN catalog takes
-# precedence over zh-CN at runtime, so prune obsolete catalogs before either framework copy.
-for resources in "$SPM_BUNDLE/Contents/Resources" "$SPARKLE_VERSIONED/Resources" "$SPARKLE_PKG/Resources"; do
+# precedence over zh-CN at runtime, so prune obsolete catalogs before copying the resources.
+for resources in "$SPM_BUNDLE/Contents/Resources" "$SPARKLE_VERSIONED/Resources"; do
     for locale in "$resources"/*.lproj; do
         [ -d "$locale" ] || continue
-        name="$(basename "$locale")"
+        name="${locale##*/}"
         if [ "$name" != Base.lproj ] && [ ! -d "$SRCROOT/vendor/Sparkle/Sources/Sparkle/$name" ]; then
             rm -rf "$locale"
         fi
     done
 done
 # Mirror SPM-generated resource bundle (lprojs + nibs + css) into the framework.
-# Read from the SPM output ($BUILT_PRODUCTS_DIR/Sparkle_Sparkle.bundle), which exists before
-# Xcode copies it to $APP_RES — avoids ordering races on incremental builds.
+# Use the SPM output as the source because the embedded copy is removed below.
 # rsync (not mv) tolerates pre-existing dirs from prior builds. --force lets it replace a stale
 # directory with a file of the same name, which a warm DerivedData needs whenever
 # MACOSX_DEPLOYMENT_TARGET moves: ibtool emits a .nib as a bundle directory for older targets and
@@ -86,19 +84,10 @@ if [ -d "$SPM_BUNDLE/Contents/Resources" ]; then
     rsync -a --force "$SPM_BUNDLE/Contents/Resources/" "$SPARKLE_VERSIONED/Resources/"
 fi
 
-# Xcode also copies Sparkle_Sparkle.bundle into $APP_RES (we can't disable that auto-embed).
-# Remove that redundant copy so the framework is the single source of truth at runtime.
+# The embedded resource bundle and framework executable are both Xcode phase inputs. An incremental
+# build can recopy either one while the vendor helpers are unchanged. Remove the redundant bundle
+# after that copy and sign the framework after its final edit.
 rm -rf "$APP_RES/Sparkle_Sparkle.bundle"
-
-# Mirror resources into the PackageFrameworks copy so Debug builds (which load Sparkle.framework
-# from that absolute path) can find them via bundleForClass:. Helpers are not needed there since
-# the helper invocation path is rooted at the embedded framework via the host process.
-if [ -d "$SPARKLE_PKG" ]; then
-    mkdir -p "$SPARKLE_PKG/Resources"
-    if [ -d "$SPM_BUNDLE/Contents/Resources" ]; then
-        rsync -a --force "$SPM_BUNDLE/Contents/Resources/" "$SPARKLE_PKG/Resources/"
-    fi
-fi
 
 # Rewrite CFBundleIdentifier to the upstream-canonical value. SPM auto-generates 'sparkle.Sparkle'
 # from the package+target name, but Sparkle's localization lookup uses [NSBundle bundleWithIdentifier:
@@ -106,8 +95,18 @@ fi
 # prebuilt Autoupdate/Updater helpers hardcode the same identifier. Without this patch, Sparkle's
 # localized strings fall through to the main bundle (which has no Sparkle.strings) and render in
 # English regardless of AppleLanguages.
-for plist in "$SPARKLE_VERSIONED/Resources/Info.plist" "$SPARKLE_PKG/Resources/Info.plist"; do
-    [ -f "$plist" ] && plutil -replace CFBundleIdentifier -string "org.sparkle-project.Sparkle" "$plist"
+plist="$SPARKLE_VERSIONED/Resources/Info.plist"
+if [ "$(plutil -extract CFBundleIdentifier raw "$plist")" != "org.sparkle-project.Sparkle" ]; then
+    plutil -replace CFBundleIdentifier -string "org.sparkle-project.Sparkle" "$plist"
+fi
+
+# SwiftPM generates the framework plist. Advertise the actual embedded Sparkle
+# version, as used by Sparkle's own tools, even when the host overrides its build.
+for field in CFBundleVersion CFBundleShortVersionString; do
+    value="$(plutil -extract "$field" raw "$SPARKLE_VERSIONED/Updater.app/Contents/Info.plist")"
+    if [ "$(plutil -extract "$field" raw "$plist" 2>/dev/null || true)" != "$value" ]; then
+        plutil -replace "$field" -string "$value" "$plist"
+    fi
 done
 
 # Re-seal Sparkle.framework so its _CodeSignature/CodeResources reflects our CFBundleIdentifier

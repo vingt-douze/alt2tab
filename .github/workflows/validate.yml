@@ -26,10 +26,8 @@ concurrency:
   cancel-in-progress: true
 jobs:
   validate:
-    # Not upstream's macos-15: the agent that renders resources/icons/app/app.icon (Icon Composer)
-    # dies there with IBPlatformToolFailureException, under every Xcode the image carries. macOS 26
-    # is what the format needs. Xcode stays on upstream's pinned version.
-    runs-on: macos-26
+    # Upstream's own runner and Xcode, so a sync is compiled by the toolchain it was written for.
+    runs-on: xcode-27
     env:
       # In a workflow_call run both github.sha and the default checkout are the caller's ref, not the
       # merge under test. The status has to land on the commit the PR actually points at.
@@ -45,10 +43,11 @@ jobs:
       - uses: actions/checkout@v6
         with:
           ref: ${{ inputs.sha || github.sha }}
-      - run: sudo xcode-select -s /Applications/Xcode_26.0.1.app/Contents/Developer
+      - run: sudo xcode-select -s /Applications/Xcode_27.1.app/Contents/Developer
       - run: scripts/verify_fork_invariants.sh
       # Ad-hoc signing: a runner has no Developer ID identity, and an unsigned arm64 test host cannot launch.
-      - run: set -o pipefail && xcodebuild test -project alt-tab-macos.xcodeproj -scheme Test -configuration Debug CODE_SIGN_IDENTITY=- | scripts/xcbeautify
+      # OTHER_SWIFT_FLAGS= drops test-debug.xcconfig's 250ms type-check limits: warnings are errors, so a slow runner would fail the build.
+      - run: set -o pipefail && xcodebuild test -project alt-tab-macos.xcodeproj -scheme Test -configuration Debug CODE_SIGN_IDENTITY=- OTHER_SWIFT_FLAGS= | scripts/xcbeautify
       # Builds Release too: it is the configuration that ships, and only it compiles the #else of every #if DEBUG.
       - run: set -o pipefail && xcodebuild -project alt-tab-macos.xcodeproj -scheme Release -configuration Release CODE_SIGN_IDENTITY=- OTHER_CODE_SIGN_FLAGS=--timestamp=none | scripts/xcbeautify
       # always(), cancellation included: a cancelled run must clear its own pending status rather than

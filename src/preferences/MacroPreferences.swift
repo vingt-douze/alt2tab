@@ -1,18 +1,7 @@
-#if ALT2TAB // alt2tab fork: our own icon set, at the end of this file. Wrapping upstream's enum
-// rather than editing it leaves their cases, their numbering and their assets untouched.
-typealias MenubarIconPreference = Alt2TabMenubarIconPreference
-#else
-enum MenubarIconPreference: CaseIterable, MacroPreference {
-    // Persisted indices and menubar-N.pdf assets share this order; preserve it across icon redesigns.
-    case outlined
-    case filled
-    case colored
-    case legacyOutlined
-    case legacyFilled
-    case legacyColored
+import Foundation
 
-    var isTemplate: Bool { self != .colored && self != .legacyColored }
-
+#if !ALT2TAB
+extension MenubarIconPreference: MacroPreference {
     var localizedString: LocalizedString {
         switch self {
             // NSPopUpButton requires unique titles, including the image-only choices.
@@ -44,12 +33,14 @@ enum GesturePreference: CaseIterable, MacroPreference {
         }
     }
 
-    func isHorizontal() -> Bool {
-        return self == .threeFingerHorizontalSwipe || self == .fourFingerHorizontalSwipe
-    }
-
-    func isThreeFinger() -> Bool {
-        return self == .threeFingerHorizontalSwipe || self == .threeFingerVerticalSwipe
+    var swipe: GestureTriggerKernel.Swipe? {
+        switch self {
+        case .disabled: nil
+        case .threeFingerHorizontalSwipe: .init(fingers: .three, horizontal: true)
+        case .threeFingerVerticalSwipe: .init(fingers: .three, horizontal: false)
+        case .fourFingerHorizontalSwipe: .init(fingers: .four, horizontal: true)
+        case .fourFingerVerticalSwipe: .init(fingers: .four, horizontal: false)
+        }
     }
 }
 
@@ -77,55 +68,43 @@ enum LanguagePreference: CaseIterable, MacroPreference {
     case chineseHongKong
     case korean
 
-    private static let metadata: [LanguagePreference: (name: String, code: String?)] = [
-        .systemDefault: (NSLocalizedString("System Default", comment: ""), nil),
-        .arabic: ("العربية", "ar"),
-        .german: ("Deutsch", "de"),
-        .english: ("English", "en"),
-        .spanish: ("Español", "es"),
-        .hebrew: ("עִבְרִית", "he"),
-        .french: ("Français", "fr"),
-        .indonesian: ("Bahasa Indonesia", "id"),
-        .italian: ("Italiano", "it"),
-        .japanese: ("日本語", "ja"),
-        .korean: ("한국어", "ko"),
-        .dutch: ("Nederlands", "nl"),
-        .polish: ("Polski", "pl"),
-        .portugueseBrasil: ("Português (Brasil)", "pt-BR"),
-        .russian: ("Русский", "ru"),
-        .swedish: ("Svenska", "sv"),
-        .thai: ("ภาษาไทย", "th"),
-        .turkish: ("Türkçe", "tr"),
-        .vietnamese: ("Tiếng Việt", "vi"),
-        .chineseSimplified: ("简体中文", "zh-CN"),
-        .chineseTraditional: ("繁體中文", "zh-TW"),
-        .chineseHongKong: ("繁體中文 (香港)", "zh-HK"),
-    ]
-
-    var localizedString: String {
-        Self.metadata[self]!.name
-    }
-
-    var appleLanguageCode: String? {
-        Self.metadata[self]!.code
-    }
-
-    /// AppKit resolves which `.lproj` the app loads from `AppleLanguages` at launch, so writing it
-    /// only takes effect after a restart. `.systemDefault` means removing the key, not writing one.
-    func applyToAppleLanguages() {
-        if self == .systemDefault {
-            UserDefaults.standard.removeObject(forKey: "AppleLanguages")
-        } else {
-            UserDefaults.standard.set([appleLanguageCode!], forKey: "AppleLanguages")
+    private var metadata: (name: String, code: String?) {
+        switch self {
+        case .systemDefault: (NSLocalizedString("System Default", comment: ""), nil)
+        case .indonesian: ("Bahasa Indonesia", "id")
+        case .german: ("Deutsch", "de")
+        case .english: ("English", "en")
+        case .spanish: ("Español", "es")
+        case .french: ("Français", "fr")
+        case .italian: ("Italiano", "it")
+        case .dutch: ("Nederlands", "nl")
+        case .polish: ("Polski", "pl")
+        case .portugueseBrasil: ("Português (Brasil)", "pt-BR")
+        case .swedish: ("Svenska", "sv")
+        case .vietnamese: ("Tiếng Việt", "vi")
+        case .turkish: ("Türkçe", "tr")
+        case .russian: ("Русский", "ru")
+        case .hebrew: ("עִבְרִית", "he")
+        case .arabic: ("العربية", "ar")
+        case .thai: ("ภาษาไทย", "th")
+        case .japanese: ("日本語", "ja")
+        case .chineseSimplified: ("简体中文", "zh-CN")
+        case .chineseTraditional: ("繁體中文", "zh-TW")
+        case .chineseHongKong: ("繁體中文 (香港)", "zh-HK")
+        case .korean: ("한국어", "ko")
         }
+    }
+
+    var localizedString: String { metadata.name }
+
+    // AppKit selects the language bundle at launch.
+    func applyToAppleLanguages(in defaults: UserDefaults = .standard) {
+        if let code = metadata.code { defaults.set([code], forKey: "AppleLanguages") }
+        else { defaults.removeObject(forKey: "AppleLanguages") }
     }
 }
 
-enum ShortcutStylePreference: CaseIterable, SfSymbolMacroPreference {
-    case focusOnRelease
-    case doNothingOnRelease
-    case searchOnRelease
-
+extension ShortcutStylePreference: SfSymbolMacroPreference {
     var localizedString: LocalizedString {
         switch self {
             case .focusOnRelease: return NSLocalizedString("Focus", comment: "")
@@ -143,11 +122,7 @@ enum ShortcutStylePreference: CaseIterable, SfSymbolMacroPreference {
     }
 }
 
-enum ShowHowPreference: CaseIterable, MacroPreference {
-    case show
-    case hide
-    case showAtTheEnd
-
+extension ShowHowPreference: MacroPreference {
     var localizedString: LocalizedString {
         switch self {
             case .show: return NSLocalizedString("Show", comment: "")
@@ -157,12 +132,7 @@ enum ShowHowPreference: CaseIterable, MacroPreference {
     }
 }
 
-enum WindowOrderPreference: CaseIterable, MacroPreference {
-    case recentlyFocused
-    case recentlyCreated
-    case alphabetical
-    case space
-
+extension WindowOrderPreference: MacroPreference {
     var localizedString: LocalizedString {
         switch self {
             case .recentlyFocused: return NSLocalizedString("Recently Focused First", comment: "")
@@ -173,13 +143,7 @@ enum WindowOrderPreference: CaseIterable, MacroPreference {
     }
 }
 
-enum AppsToShowPreference: CaseIterable, MacroPreference {
-    case all
-    case active
-    case nonActive
-    case underCursor
-    case appUnderCursor
-
+extension AppsToShowPreference: MacroPreference {
     var localizedString: LocalizedString {
         switch self {
             case .all: return NSLocalizedString("All apps", comment: "")
@@ -191,11 +155,7 @@ enum AppsToShowPreference: CaseIterable, MacroPreference {
     }
 }
 
-enum SpacesToShowPreference: CaseIterable, MacroPreference {
-    case all
-    case visible
-    case nonVisible
-
+extension SpacesToShowPreference: MacroPreference {
     var localizedString: LocalizedString {
         switch self {
             case .all: return NSLocalizedString("All Spaces", comment: "")
@@ -205,10 +165,7 @@ enum SpacesToShowPreference: CaseIterable, MacroPreference {
     }
 }
 
-enum ScreensToShowPreference: CaseIterable, MacroPreference {
-    case all
-    case showingAltTab
-
+extension ScreensToShowPreference: MacroPreference {
     var localizedString: LocalizedString {
         switch self {
             case .all: return NSLocalizedString("All screens", comment: "")
@@ -245,10 +202,7 @@ enum TitleTruncationPreference: CaseIterable, MacroPreference {
     }
 }
 
-enum GroupAppsPreference: CaseIterable, MacroPreference {
-    case mainWindow
-    case allWindows
-
+extension GroupAppsPreference: MacroPreference {
     var localizedString: LocalizedString {
         switch self {
             case .mainWindow: return NSLocalizedString("Show one window per app", comment: "")
@@ -257,14 +211,7 @@ enum GroupAppsPreference: CaseIterable, MacroPreference {
     }
 }
 
-/// Mirrors `showTabsAsWindows` as a 2-case enum so the per-shortcut UI renders a dropdown rather
-/// than a switch. Persistence is by index (`"0"` / `"1"`), so `singleWindow` MUST stay at index 0
-/// and `separateWindows` at index 1 — the migration that converts the old `"true"`/`"false"` Bool
-/// strings relies on that mapping (true → separateWindows = "1", false → singleWindow = "0").
-enum GroupTabsPreference: CaseIterable, MacroPreference {
-    case singleWindow
-    case separateWindows
-
+extension GroupTabsPreference: MacroPreference {
     var localizedString: LocalizedString {
         switch self {
             case .singleWindow: return NSLocalizedString("Show single window for all tabs", comment: "")
@@ -287,11 +234,7 @@ enum CursorFollowFocus: CaseIterable, MacroPreference {
     }
 }
 
-enum ShowTitlesPreference: CaseIterable, MacroPreference {
-    case windowTitle
-    case appName
-    case appNameAndWindowTitle
-
+extension ShowTitlesPreference: MacroPreference {
     var localizedString: LocalizedString {
         switch self {
             case .windowTitle: return NSLocalizedString("Window Title", comment: "")
@@ -299,21 +242,9 @@ enum ShowTitlesPreference: CaseIterable, MacroPreference {
             case .appNameAndWindowTitle: return NSLocalizedString("Application Name - Window Title", comment: "")
         }
     }
-
-    var image: WidthHeightImage {
-        switch self {
-            case .windowTitle: return WidthHeightImage(name: "show_running_windows")
-            case .appName: return WidthHeightImage(name: "show_running_applications")
-            case .appNameAndWindowTitle: return WidthHeightImage(name: "show_running_applications_windows")
-        }
-    }
 }
 
-enum AppearanceStylePreference: CaseIterable, ImageMacroPreference {
-    case thumbnails
-    case appIcons
-    case titles
-
+extension AppearanceStylePreference: ImageMacroPreference {
     var localizedString: LocalizedString {
         switch self {
             case .thumbnails: return NSLocalizedString("Thumbnails", comment: "")
@@ -333,12 +264,7 @@ enum AppearanceStylePreference: CaseIterable, ImageMacroPreference {
     }
 }
 
-enum AppearanceSizePreference: CaseIterable, SfSymbolMacroPreference {
-    case small
-    case medium
-    case large
-    case auto
-
+extension AppearanceSizePreference: SfSymbolMacroPreference {
     var localizedString: LocalizedString {
         switch self {
             case .small: return NSLocalizedString("Small", comment: "")
@@ -358,11 +284,7 @@ enum AppearanceSizePreference: CaseIterable, SfSymbolMacroPreference {
     }
 }
 
-enum AppearanceThemePreference: CaseIterable, SfSymbolMacroPreference {
-    case light
-    case dark
-    case system
-
+extension AppearanceThemePreference: SfSymbolMacroPreference {
     var localizedString: LocalizedString {
         switch self {
             case .light: return NSLocalizedString("Light", comment: "")
@@ -380,11 +302,7 @@ enum AppearanceThemePreference: CaseIterable, SfSymbolMacroPreference {
     }
 }
 
-enum UpdatePolicyPreference: CaseIterable, MacroPreference {
-    case manual
-    case autoCheck
-    case autoInstall
-
+extension UpdatePolicyPreference: MacroPreference {
     var localizedString: LocalizedString {
         switch self {
             case .manual: return NSLocalizedString("Don’t check for updates periodically", comment: "")
@@ -394,11 +312,7 @@ enum UpdatePolicyPreference: CaseIterable, MacroPreference {
     }
 }
 
-enum CrashPolicyPreference: CaseIterable, MacroPreference {
-    case never
-    case ask
-    case always
-
+extension CrashPolicyPreference: MacroPreference {
     var localizedString: LocalizedString {
         switch self {
             case .never: return NSLocalizedString("Never send crash reports", comment: "")
@@ -408,38 +322,28 @@ enum CrashPolicyPreference: CaseIterable, MacroPreference {
     }
 }
 
-enum ExceptionHidePreference: String/* required for jsonEncode */, CaseIterable, MacroPreference, Codable {
-    case none = "0"
-    case always = "1"
-    case whenNoOpenWindow = "2"
-    case windowTitleContains = "3"
-
+extension ExceptionHidePreference: MacroPreference {
     var localizedString: LocalizedString {
         switch self {
-            case .none: return ""
+            case .none: return NSLocalizedString("Don't hide", comment: "")
             case .always: return NSLocalizedString("Always", comment: "")
             case .whenNoOpenWindow: return NSLocalizedString("When no open window", comment: "")
             case .windowTitleContains: return NSLocalizedString("Window title contains", comment: "")
+            case .windowTitleDoesNotContain: return NSLocalizedString("Window title does not contain", comment: "")
         }
     }
 }
 
-enum ExceptionIgnorePreference: String/* required for jsonEncode */, CaseIterable, MacroPreference, Codable {
-    case none = "0"
-    case always = "1"
-    case whenFullscreen = "2"
-
+extension ExceptionIgnorePreference: MacroPreference {
     var localizedString: LocalizedString {
         switch self {
-            case .none: return ""
+            case .none: return NSLocalizedString("Never", comment: "")
             case .always: return NSLocalizedString("Always", comment: "")
             case .whenFullscreen: return NSLocalizedString("When fullscreen", comment: "")
         }
     }
 }
 
-// MacroPreference are collection of values derived from a single key
-// we don't want to store every value in UserDefaults as the user could change them and contradict the macro
 protocol MacroPreference {
     var localizedString: LocalizedString { get }
 }
@@ -469,10 +373,13 @@ typealias LocalizedString = String
 #if ALT2TAB
 // alt2tab fork: the fork's icons are the only ones it offers. They live in `alt2tab-menubar-N.pdf`,
 // a name upstream never uses, so an icon they add or redesign cannot collide with ours.
-enum Alt2TabMenubarIconPreference: CaseIterable, MacroPreference {
-    case outlined
-    case filled
+enum Alt2TabMenubarIconPreference: Int, CaseIterable, MacroPreference {
+    case outlined = 0, filled = 1
 
+    static let defaultIcon = Self.outlined
+    static let displayOrder = allCases
+
+    var asset: String { "alt2tab-menubar-\(rawValue)" }
     var isTemplate: Bool { true }
 
     var localizedString: LocalizedString {
@@ -484,12 +391,3 @@ enum Alt2TabMenubarIconPreference: CaseIterable, MacroPreference {
     }
 }
 #endif
-
-// alt2tab fork: see `Alt2TabMenubarIconPreference` for why the fork's assets have their own name.
-func menubarIconAssetName(_ index: Int) -> String {
-    #if ALT2TAB
-    return "alt2tab-menubar-\(index)"
-    #else
-    return "menubar-\(index)"
-    #endif
-}

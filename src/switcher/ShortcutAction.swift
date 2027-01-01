@@ -19,16 +19,15 @@ enum ShortcutActions {
         ShortcutAction(id: "vimCycleDown", perform: { App.cycleSelection(.down) }),
         ShortcutAction(id: "cancelShortcut", perform: {
             guard let session = SwitcherSession.current else { return }
-            let entry: SearchEntryStyle = Preferences.effectiveShortcutStyle(session.shortcutIndex) == .searchOnRelease ? .startedInSearch : .toggledMidSession
-            switch SearchModeResolver.escape(mode: TilesView.searchMode, entry: entry) {
+            switch session.search.escape {
                 case .exitSearch: TilesView.disableSearchMode()
                 case .closeSwitcher: App.hideUi()
             }
         }),
-        ShortcutAction(id: "closeWindowShortcut", perform: { onSelectedWindow(closesOneTab: true) { $0.close() } }),
+        ShortcutAction(id: WindowCommandAction.close.rawValue, perform: { perform(.close, on: Windows.selectedWindow()) }),
         ShortcutAction(id: "minDeminWindowShortcut", perform: { onSelectedWindow { $0.minDemin() } }),
         ShortcutAction(id: "toggleFullscreenWindowShortcut", perform: { onSelectedWindow { $0.toggleFullscreen() } }),
-        ShortcutAction(id: "quitAppShortcut", perform: { onSelectedWindow { $0.application.quit() } }),
+        ShortcutAction(id: WindowCommandAction.quit.rawValue, perform: { perform(.quit, on: Windows.selectedWindow()) }),
         ShortcutAction(id: "hideShowAppShortcut", perform: { onSelectedWindow { $0.application.hideOrShow() } }),
         ShortcutAction(id: "searchShortcut", perform: {
             guard SwitcherSession.isActive else { return }
@@ -36,16 +35,26 @@ enum ShortcutActions {
         }),
     ]
 
-    /// Acting on a tile is a commitment to THAT window, so from here the selection follows it by id rather
-    /// than being re-derived as the default pick. Every one of these actions reorders the list under the
-    /// open switcher — fullscreen moves the window to its own Space, minimize/hide/quit move the MRU — and
-    /// the default pick means "the second visible window", so it stayed on the SLOT while the window the
-    /// user aimed at slid out of it. Live: F fullscreened the selected window, the list reordered, and a
-    /// second F to undo fullscreened a different app's window instead (measured live).
-    private static func onSelectedWindow(closesOneTab: Bool = false, _ act: (Window) -> Void) {
+    private static func onSelectedWindow(_ act: (Window) -> Void) {
         guard let window = Windows.selectedWindow() else { return }
-        Windows.commitToActionTarget(window, closesOneTab: closesOneTab)
+        Windows.commitToActionTarget(window, closesOneTab: false)
         act(window)
+    }
+
+    static func executeWindowCommand(_ action: WindowCommandAction, target: String, isARepeat: Bool) {
+        guard let window = Windows.list.first(where: { $0.id == target }), Windows.shouldDisplay(window) else { return }
+        ATShortcut.lastEventIsARepeat = isARepeat
+        Logger.debug { action.rawValue }
+        perform(action, on: window)
+    }
+
+    private static func perform(_ action: WindowCommandAction, on window: Window?) {
+        guard let window else { return }
+        Windows.commitToActionTarget(window, closesOneTab: action == .close)
+        switch action {
+        case .close: window.close()
+        case .quit: window.application.quit()
+        }
     }
 
     private static let byId: [String: ShortcutAction] = Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0) })
@@ -54,26 +63,16 @@ enum ShortcutActions {
         byId[id]
     }
 
-    static func execute(_ id: String) {
-        // Gate *pressing* a Pro-only shortcut slot (index >= 1). Without this, configured Cmd+Tab
-        // variants past the first keep working after Day15 lock. Mirrors the `.search` gate in
-        // `TilesView` and the slot-add gate in `addShortcutSlot()`.
-        if id.hasPrefix("holdShortcut") || id.hasPrefix("nextWindowShortcut") {
-            let index = Preferences.nameToIndex(id)
-            if index >= 1 {
-                if !ProFeature.extraShortcut(index: index).attemptUse() { return }
-            }
-        }
-        if let action = find(id) {
-            action.perform()
-            return
-        }
-        if id.hasPrefix("holdShortcut") {
+    static func execute(_ id: String, pressedAt: DispatchTime? = nil) {
+        switch ShortcutRole(id) {
+        case .local:
+            find(id)?.perform()
+        case .hold(let slot):
+            guard slot == .first || ProFeature.extraShortcut(index: slot.rawValue).attemptUse() else { return }
             App.focusTarget()
-            return
-        }
-        if id.hasPrefix("nextWindowShortcut") {
-            App.showUiOrCycleSelection(Preferences.nameToIndex(id), false)
+        case .trigger(let slot):
+            guard slot == .first || ProFeature.extraShortcut(index: slot.rawValue).attemptUse() else { return }
+            App.showUiOrCycleSelection(slot.profile, false, pressedAt)
         }
     }
 }
