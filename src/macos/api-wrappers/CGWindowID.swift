@@ -5,15 +5,9 @@ extension CGWindowID {
         cgProperty("kCGSWindowTitle", String.self)
     }
 
-    func level() -> CGWindowLevel {
-        var level = CGWindowLevel(0)
-        CGSGetWindowLevel(CGS_CONNECTION, self, &level)
-        return level
-    }
-
     private func cgProperty<T>(_ key: String, _ type: T.Type) -> T? {
         var value: AnyObject?
-        CGSCopyWindowProperty(CGS_CONNECTION, self, key as CFString, &value)
+        guard CGSCopyWindowProperty(CGS_CONNECTION, self, key as CFString, &value) == .success else { return nil }
         return value as? T
     }
 }

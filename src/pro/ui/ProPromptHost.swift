@@ -1,6 +1,5 @@
 import Cocoa
 
-/// Presents coordinator actions and cancels stale requests when the workspace changes.
 class ProPromptHost {
     static let shared = ProPromptHost()
     static let windowPresentation = ProPromptPresentation()
@@ -21,7 +20,13 @@ class ProPromptHost {
         for name in [NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.screensDidSleepNotification] {
             observe(name) { Self.cancelTransientPrompts() }
         }
+        for name in [NSWorkspace.sessionDidBecomeActiveNotification, NSWorkspace.screensDidWakeNotification,
+                     NSWorkspace.didWakeNotification] {
+            observe(name) { PromptActivity.beginSession() }
+        }
         observe(NSWorkspace.activeSpaceDidChangeNotification) {
+            Self.cancelAnnouncement?()
+            PromptActivity.focusChanged()
             Self.windowPresentation.cancel()
             ProPromptPopover.closeAll()
             SearchDiscoveryHint.shared.cancel()
@@ -30,23 +35,26 @@ class ProPromptHost {
     }
 
     deinit {
-        observers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
+        deliverOnMain { [observers] in
+            observers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
+        }
     }
 
     private func observe(_ name: Notification.Name, _ action: @escaping () -> Void) {
-        observers.append(NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { _ in
-            action()
-        })
+        observers.append(NSWorkspace.shared.notificationCenter.observeOnMain(name, action))
     }
 
+    static var cancelAnnouncement: (() -> Void)?
+
     static func cancelTransientPrompts() {
+        cancelAnnouncement?()
         ProTransitionManager.shared.cancelPendingPrompts()
         ProPromptPopover.closeAll()
         SearchDiscoveryHint.shared.cancel()
     }
 
     static var sessionIsAvailable: Bool {
-        guard !ScreenLockEvents.isScreenLocked,
+        guard !StartupRecovery.isRecovering, !ScreenLockEvents.isScreenLocked,
               let session = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
         return session[kCGSessionOnConsoleKey as String] as? Bool == true
     }
@@ -65,7 +73,7 @@ class ProPromptHost {
             sessionAvailable: sessionIsAvailable,
             isPro: LicenseManager.shared.state == .pro,
             switcherActive: SwitcherSession.isActive,
-            onboarding: state.onboardingInProgress || LicenseManager.shared.state == .trialNotStarted,
+            onboarding: state.onboardingInProgress || LicenseManager.shared.state.isPending,
             competingUI: ContextMenuEvents.isMenuOpen || ProPromptPopover.isShowing(excluding: popover) ||
                 NSApp.modalWindow != nil || NSApp.windows.contains {
                     $0.isVisible && ($0 is ProPromptWindow || $0 is PermissionsWindow ||
@@ -80,7 +88,9 @@ class ProPromptHost {
     func dispatch(_ action: ProPromptAction) {
         switch action {
         case .refreshBadge, .dismissAllProWindows: break
-        default: SearchDiscoveryHint.shared.cancel()
+        default:
+            guard !StartupRecovery.isRecovering else { return }
+            SearchDiscoveryHint.shared.cancel()
         }
         switch action {
         case .showWelcome:
@@ -95,6 +105,8 @@ class ProPromptHost {
             }
         case .showDay35Final:
             Day35FinalWindow.show()
+        case .showLateReminder:
+            LateReminderPopover.shared.show()
         case .dismissAllProWindows:
             Self.windowPresentation.cancel()
             SearchDiscoveryHint.shared.cancel()
@@ -105,5 +117,29 @@ class ProPromptHost {
         case .refreshBadge:
             Menubar.menubarIconCallback(nil)
         }
+    }
+}
+
+// Elapsed time only. Never persist window titles, process identities or input.
+enum PromptActivity {
+    private static var session = ProcessInfo.processInfo.systemUptime
+    private static var changed = ProcessInfo.processInfo.systemUptime
+
+    static func beginSession() {
+        session = ProcessInfo.processInfo.systemUptime
+        changed = session
+    }
+
+    static func focusChanged() {
+        changed = ProcessInfo.processInfo.systemUptime
+    }
+
+    static func moment(age: Int) -> AnnouncementMoment {
+        let now = ProcessInfo.processInfo.systemUptime
+        let idle = [CGEventType.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel]
+            .map { CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: $0) }
+            .min() ?? .infinity
+        return AnnouncementMoment(age: age, hour: Calendar.current.component(.hour, from: Date()),
+                              session: now - session, stable: now - changed, idle: idle)
     }
 }

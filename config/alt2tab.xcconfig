@@ -18,8 +18,11 @@ PRODUCT_BUNDLE_IDENTIFIER = com.vingt-douze.alt2tab
 ALT2TAB_DISPLAY_NAME = Alt²Tab // CFBundleDisplayName; PRODUCT_NAME stays ASCII for the .app/executable name
 ASSETCATALOG_COMPILER_APPICON_NAME = app // resources/icons/app/app.icon (Icon Composer); actool emits Assets.car + a flattened app.icns (macOS < 26) and sets CFBundleIconFile/CFBundleIconName = app in the merged Info.plist
 
-// Release signing: overrides release.xcconfig's hard-coded upstream Developer ID; Debug keeps "Local Self-Signed".
+// Signing: upstream builds ad hoc and signs outside Xcode. The fork signs during the build: Debug with the certificate of
+// scripts/codesign/setup_local.sh, Release with a secure timestamp, which notarization requires.
+ALTTAB_DEBUG_IDENTITY = Local Self-Signed
 CODE_SIGN_IDENTITY[config=Release] = Developer ID Application
+OTHER_CODE_SIGN_FLAGS[config=Release] = --timestamp --deep --options runtime
 TEAM_ID = JFQXWZ2TMK // pbxproj: DEVELOPMENT_TEAM = ${TEAM_ID}; required with a generic identity
 // Tracked so a clean clone builds a versioned app; upstream injects it from semantic-release via gitignored local.xcconfig.
 CURRENT_PROJECT_VERSION = 11.10.0.1

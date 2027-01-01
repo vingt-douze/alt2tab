@@ -1,10 +1,10 @@
 import Cocoa
 
-/// Shared by the expiration announcement and the persistent Settings page.
 final class ProJourneyView: NSStackView {
     private let heading = NSTextField(wrappingLabelWithString: "")
     private let usage = NSTextField(wrappingLabelWithString: "")
     private let illustration = NSStackView()
+    private let searchInstruction: ProSearchInstruction?
     private let purchase = NSStackView()
     private let tabs: NSSegmentedControl
     private var evidence = ProJourneyEvidence()
@@ -15,9 +15,9 @@ final class ProJourneyView: NSStackView {
     private let preferred: ProJourneyFeature?
     private let contentWidth: CGFloat
 
-    /// Prompts supply evidence before presentation. Settings may adopt loaded history only while hidden.
     init(width: CGFloat, preferred: ProJourneyFeature? = nil, evidence: ProJourneyEvidence? = nil) {
         contentWidth = width
+        searchInstruction = evidence == nil ? ProSearchInstruction(wrappingLabelWithString: "") : nil
         self.preferred = preferred
         self.evidence = evidence ?? ProJourneyEvidence()
         selected = self.evidence.openingFeature(requested: preferred)
@@ -57,6 +57,12 @@ final class ProJourneyView: NSStackView {
             addArrangedSubview(item)
             item.widthAnchor.constraint(equalToConstant: width).isActive = true
         }
+        if let searchInstruction {
+            searchInstruction.translatesAutoresizingMaskIntoConstraints = false
+            searchInstruction.preferredMaxLayoutWidth = width
+            addArrangedSubview(searchInstruction)
+            searchInstruction.widthAnchor.constraint(equalToConstant: width).isActive = true
+        }
         render()
         if evidence == nil { refresh() }
     }
@@ -73,6 +79,9 @@ final class ProJourneyView: NSStackView {
         let status: String
         let message: String
         switch license.state {
+        case .unavailable:
+            status = "Pro"
+            message = ""
         case .trialNotStarted:
             status = ProFeatureCopy.trialSetup
             message = ""
@@ -82,8 +91,8 @@ final class ProJourneyView: NSStackView {
         case .proExpired:
             status = NSLocalizedString("This version needs a newer license", comment: "")
             message = NSLocalizedString("Get Pro for this version", comment: "")
-        case let .trial(daysRemaining):
-            status = String(format: NSLocalizedString("Trial: %d days remaining", comment: ""), daysRemaining)
+        case let .trial(days):
+            status = String(format: NSLocalizedString("Trial: %d days remaining", comment: ""), days.remaining)
             message = NSLocalizedString("Try all four Pro features.", comment: "")
         case .pro:
             let format = license.isLifetimeVariant
@@ -115,15 +124,16 @@ final class ProJourneyView: NSStackView {
     }
 
     @available(*, unavailable)
-    required init?(coder _: NSCoder) {
-        fatalError("Class only supports programmatic initialization")
-    }
+    required init?(coder _: NSCoder) { nil }
 
     private func render() {
         tabs.selectedSegment = ProJourneyFeature.allCases.firstIndex(of: selected)!
         for arrangedSubview in illustration.arrangedSubviews {
             illustration.removeArrangedSubview(arrangedSubview); arrangedSubview.removeFromSuperview()
         }
+        searchInstruction?.update(feature: selected, license: LicenseManager.shared.state,
+            startsInSearch: Preferences.effectiveShortcutStyle(0) == .searchOnRelease,
+            shortcut: SearchDiscoveryHint.usableShortcut(for: 0))
         usage.stringValue = ""
         switch selected {
         case .search:
@@ -173,7 +183,6 @@ final class ProJourneyView: NSStackView {
         (window as? ProPromptWindow)?.fitContentHeight()
     }
 
-    /// Settings puts its license links in `leading`, under the usage.
     func makeFooter(actions: NSView, leading: NSView? = nil) -> NSView {
         let footer = NSView()
         footer.translatesAutoresizingMaskIntoConstraints = false
@@ -209,9 +218,7 @@ final class ProJourneyView: NSStackView {
         return footer
     }
 
-    /// Prompts: usage on its own line, kept while empty so switching tabs doesn't resize the window. Below it,
-    /// [dismiss] beside [Get Pro] at the trailing edge, and the persistent opt-out, if any, alone at the leading
-    /// edge, level with them. Unlike Settings, no terms.
+    // The prompt must retain its height when a tab has no usage history.
     func makePromptFooter(optOut: NSView?, dismiss: NSView, getPro: NSView) -> NSView {
         reservesUsageLine = true
         usage.isHidden = false
@@ -242,13 +249,13 @@ final class ProJourneyView: NSStackView {
         return footer
     }
 
-    /// Hides the purchase actions and terms, leaving the footer's leading content.
     func setPurchaseHidden(_ hidden: Bool) {
         purchase.isHidden = hidden
     }
 
     private func makePurchaseTerms() -> NSTextField {
-        let terms = NSTextField(wrappingLabelWithString: ProFeatureCopy.purchaseTerms)
+        let terms = NSTextField(wrappingLabelWithString:
+            NSLocalizedString("For yourself or through work", comment: "Caption below Get Pro in Settings. The user can purchase personally or ask their employer."))
         terms.font = .systemFont(ofSize: 11)
         terms.textColor = .secondaryLabelColor
         terms.isSelectable = false
@@ -257,7 +264,6 @@ final class ProJourneyView: NSStackView {
         return terms
     }
 
-    /// The artwork's own Pro caption says "During your trial"; features the trial did not use say "With Pro".
     private func duringLabel(_ feature: ProJourneyFeature) -> String? {
         evidence.used(feature) ? nil : NSLocalizedString("With Pro", comment: "")
     }
@@ -271,7 +277,6 @@ final class ProJourneyView: NSStackView {
     }
 }
 
-/// The SVG contains the complete comparison; the app owns the native Pro badge.
 final class ProComparisonView: NSView {
     init(_ artwork: String, overrides: [String: String] = [:]) {
         super.init(frame: .zero)
@@ -296,7 +301,7 @@ final class ProComparisonView: NSView {
     }
 
     @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("Class only supports programmatic initialization") }
+    required init?(coder: NSCoder) { nil }
 }
 
 final class ProJourneyCard: NSView {
@@ -314,7 +319,7 @@ final class ProJourneyCard: NSView {
     }
 
     @available(*, unavailable)
-    required init?(coder _: NSCoder) { fatalError("Class only supports programmatic initialization") }
+    required init?(coder _: NSCoder) { nil }
 
     override func draw(_: NSRect) {
         let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 10, yRadius: 10)
@@ -326,15 +331,14 @@ final class ProJourneyCard: NSView {
     }
 }
 
-/// Celebrates a new activation from the menu bar icon, like the onboarding's own success.
 enum ProActivationPopover {
     private static var popover: AnchoredPopover?
 
     static func show() {
         guard popover?.isShown != true else { return }
         close()
-        let popover = AnchoredPopover()
-        popover.behavior = .transient
+        // Reserve the presentation without counting activation as a promotional message.
+        let popover = ProPromptPopover.make()
         self.popover = popover
         let tick = SuccessTickView()
         let title = NSTextField(wrappingLabelWithString: NSLocalizedString("Pro is ready", comment: ""))
@@ -377,8 +381,9 @@ enum ProActivationPopover {
                 features.addArrangedSubview(separator)
                 separator.widthAnchor.constraint(equalToConstant: width - 40).isActive = true
             }
-            let check = NSImageView(image: NSImage(systemSymbolName: "checkmark", accessibilityDescription: nil)!
-                .withSymbolConfiguration(.init(pointSize: 18, weight: .semibold))!)
+            let check = NSImageView()
+            check.image = NSImage(systemSymbolName: "checkmark", accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: 18, weight: .semibold))
             check.contentTintColor = .systemGreen
             check.setAccessibilityElement(false)
             check.widthAnchor.constraint(equalToConstant: 22).isActive = true

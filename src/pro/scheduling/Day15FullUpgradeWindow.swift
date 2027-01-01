@@ -3,7 +3,6 @@ import Cocoa
 class Day15FullUpgradeWindow: ProPromptWindow {
     static var shared: Day15FullUpgradeWindow?
 
-    /// Opens on the feature the user just tried, else on the one the trial's history favors.
     static func show(for reason: HardGateReason? = nil) {
         guard shared?.isVisible != true else { return }
         ProPromptPopover.closeAll()
@@ -13,11 +12,11 @@ class Day15FullUpgradeWindow: ProPromptWindow {
             guard shared?.isVisible != true else { return }
             let window = Day15FullUpgradeWindow(evidence: evidence, preferred: reason?.attemptedFeature)
             shared = window
-            App.showSecondaryWindow(window)
-            let state = ProTransitionManager.shared.state
-            state.hasSeenFullUpgrade = true
-            state.hasSeenProactiveDay15 = true
-            state.recordMessage()
+            window.present {
+                let state = ProTransitionManager.shared.state
+                state.announcedExpiry = true
+                state.recordMessage()
+            }
         }
     }
 
@@ -28,11 +27,9 @@ class Day15FullUpgradeWindow: ProPromptWindow {
 }
 
 extension ProPromptWindow {
-    /// The history is read before the window exists, so it opens on its final tab and height instead of
-    /// switching both during its appearance.
     static func showWithTrialEvidence(userInitiated: Bool = false, _ show: @escaping (ProJourneyEvidence) -> Void) {
-        ProPromptHost.windowPresentation.load(using: UsageStats.loadTrialEvidence,
-            fallback: ProJourneyEvidence(),
+        ProPromptHost.windowPresentation.loadTrialEvidence(preferences: UsageStats.trialPreferenceEvidence,
+            using: UsageStats.loadTrialEvidence,
             canPresent: { ProPromptHost.canPresent(userInitiated: userInitiated) }, show: show)
     }
 

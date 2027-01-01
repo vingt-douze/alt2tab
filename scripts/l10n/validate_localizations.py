@@ -16,8 +16,9 @@ def strings(path):
 
 
 def formats(value):
-    return sorted(re.sub(r'^%\d+\$', '%', token) for token in
-                  re.findall(r'%(?:\d+\$)?(?:l{1,2}|z)?[@diufg]', value.replace('%%', '')))
+    tokens = re.findall(r'%(?:(\d+)\$)?((?:l{1,2}|z)?[@diufg])', value.replace('%%', ''))
+    return sorted((int(position) if position else index, kind)
+                  for index, (position, kind) in enumerate(tokens, 1))
 
 
 def extracted_keys():
@@ -53,6 +54,11 @@ def validate():
         if actual != languages:
             errors.append(f'{table}: missing languages {sorted(languages - actual)}; extra {sorted(actual - languages)}')
         source = strings(folder / f'en.lproj/{table}.strings')
+        if table == 'ShortcutRecorder':
+            keys = {key for file in folder.glob('*.m')
+                    for key in re.findall(r'SRLoc\(@"([^"]+)"\)', file.read_text())}
+            if keys != set(source):
+                errors.append(f'{table}: missing {sorted(keys - set(source))}, unused {sorted(set(source) - keys)}')
         if table == 'Localizable' and set(source) != set(strings(app / 'Localizable.strings')):
             errors.append('Localizable: English catalog differs from the extracted source')
         for language in sorted(actual):
